@@ -366,6 +366,7 @@ struct PanelView: View {
                     Spacer()
                     Tabs(selection: $sort)
                 }
+                .padding(.horizontal, 6)
                 let list = shown
                 let maxV = list.map { sort == .memory ? $0.rssMB : $0.cpu }.max() ?? 1
                 VStack(spacing: Self.rowGap) {
@@ -393,6 +394,7 @@ struct PanelView: View {
                 Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.link).foregroundStyle(.secondary)
             }
             .font(.callout)
+            .padding(.horizontal, 8)
             .frame(height: 18)
         }
         .padding(10)
