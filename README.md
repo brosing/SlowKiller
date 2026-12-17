@@ -11,6 +11,7 @@ A tiny macOS menu bar app for when your Mac feels slow or hot. It shows CPU, mem
 - **Top apps:** the six heaviest apps, sortable by Memory or CPU. Helper processes are grouped under their app (e.g. all of Chrome's helpers count as "Google Chrome").
 - **One-click quit:** hover a row and click ✕ to quit the app. Option-click to force quit.
 - **Quick fixes:** appear only when relevant — shut down running iOS Simulators, stop the Photos/media indexers (`mediaanalysisd`, `photoanalysisd`).
+- **Dev services:** lists dev servers and databases listening on a port (node, Python, Postgres, MySQL, MongoDB, Redis, …) and stops them in one click.
 - Never lists system essentials (Finder, Dock, WindowServer, …).
 
 ## Build

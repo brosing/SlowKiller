@@ -93,12 +93,24 @@ func parseCPUTime(_ s: Substring) -> Double {
 
 // MARK: - Monitor (model)
 
+struct DevService: Identifiable {
+    var pid: Int32; var name: String; var ports: [Int]
+    var id: Int32 { pid }
+    var label: String { name + " " + ports.sorted().map { ":\($0)" }.joined(separator: " ") }
+}
+
+// Command-name prefixes (lsof truncates to 9 chars) of dev servers and databases worth offering to stop.
+let devPrefixes = ["node", "bun", "deno", "python", "ruby", "php", "java", "uvicorn", "gunicorn", "puma",
+                   "postgres", "mysqld", "mariadbd", "mongod", "redis-ser", "valkey-se", "memcache",
+                   "clickhou", "cockroac", "elastics", "beam.smp", "vite", "next-ser", "webpack"]
+
 final class Monitor: ObservableObject {
     @Published var cpu = 0
     @Published var mem = MemStats(memPct: 0, swapUsedGB: 0, swapTotalGB: 0)
     @Published var groups: [AppGroup] = []
     @Published var booted = 0
     @Published var indexing = false
+    @Published var devServices: [DevService] = []
     @Published var toast: String?
 
     private let work = DispatchQueue(label: "slowkiller.work")
@@ -150,7 +162,17 @@ final class Monitor: ObservableObject {
                 .split(separator: "\n").filter { $0.contains("(Booted)") }.count
             let idx = !sh("/usr/bin/pgrep", ["-x", "mediaanalysisd"]).isEmpty
                 || !sh("/usr/bin/pgrep", ["-x", "photoanalysisd"]).isEmpty
-            DispatchQueue.main.async { self.booted = b; self.indexing = idx }
+            let dev = listDevServices()
+            DispatchQueue.main.async { self.booted = b; self.indexing = idx; self.devServices = dev }
+        }
+    }
+
+    func stopDevServices() {
+        let list = devServices
+        for s in list { kill(s.pid, SIGTERM) }
+        say("Stopped \(list.count) dev service\(list.count == 1 ? "" : "s")")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.refreshExtras(); self?.refreshProcs()
         }
     }
 
@@ -180,6 +202,29 @@ final class Monitor: ObservableObject {
             DispatchQueue.main.async { self.say("Indexers stopped"); self.refreshExtras() }
         }
     }
+}
+
+func listDevServices() -> [DevService] {
+    let out = sh("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-u", String(getuid()), "-F", "pcn"])
+    var result: [Int32: DevService] = [:]
+    var pid: Int32 = 0, name = ""
+    for line in out.split(separator: "\n") {
+        guard let tag = line.first else { continue }
+        let v = line.dropFirst()
+        switch tag {
+        case "p": pid = Int32(v) ?? 0
+        case "c": name = String(v)
+        case "n":
+            let l = name.lowercased()
+            guard pid > 0, devPrefixes.contains(where: { l.hasPrefix($0) }),
+                  let port = v.split(separator: ":").last.flatMap({ Int($0) }) else { continue }
+            var s = result[pid] ?? DevService(pid: pid, name: name, ports: [])
+            if !s.ports.contains(port) { s.ports.append(port) }
+            result[pid] = s
+        default: break
+        }
+    }
+    return result.values.sorted { $0.name < $1.name }
 }
 
 // MARK: - Views
@@ -365,6 +410,12 @@ struct PanelView: View {
                     FixButton(title: "Shut down Simulators (\(monitor.booted))", icon: "iphone.slash") {
                         monitor.stopSimulators()
                     }
+                }
+                if !monitor.devServices.isEmpty {
+                    FixButton(title: "Stop dev servers & databases (\(monitor.devServices.count))", icon: "server.rack") {
+                        monitor.stopDevServices()
+                    }
+                    .help(monitor.devServices.map(\.label).joined(separator: "\n"))
                 }
                 if monitor.indexing {
                     FixButton(title: "Stop media indexers", icon: "photo.on.rectangle.angled") {
