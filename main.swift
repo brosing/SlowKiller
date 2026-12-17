@@ -288,26 +288,33 @@ struct AppRow: View {
     var body: some View {
         let value = sort == .memory ? group.rssMB : group.cpu
         let frac = maxValue > 0 ? value / maxValue : 0
-        HStack(spacing: 8) {
-            Text(group.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-            Spacer(minLength: 4)
-            Bar(fraction: frac, color: sort == .memory ? .blue : .orange, height: 4).frame(width: 46)
-            Text(sort == .memory ? fmtMem(group.rssMB) : "\(Int(group.cpu))%")
-                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                .frame(width: 58, alignment: .trailing)
+        HStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(group.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 4)
+                Bar(fraction: frac, color: sort == .memory ? .blue : .orange, height: 4).frame(width: 46)
+                Text(sort == .memory ? fmtMem(group.rssMB) : "\(Int(group.cpu))%")
+                    .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    .frame(width: 58, alignment: .trailing)
+            }
 
+            // Slides in on hover: the content above gives up this width.
             Button { onQuit(NSEvent.modifierFlags.contains(.option)) } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(Color.red.opacity(0.85))
+                    .frame(width: 26, alignment: .trailing)
             }
             .buttonStyle(.plain)
+            .frame(width: hover ? 26 : 0, alignment: .trailing)
+            .clipped()
             .opacity(hover ? 1 : 0)
             .allowsHitTesting(hover)
             .help("Quit \(group.name)  (⌥-click to force quit)")
         }
         .padding(.horizontal, 6)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.07 : 0)))
+        .animation(.easeOut(duration: 0.15), value: hover)
         .onHover { hover = $0 }
     }
 }
