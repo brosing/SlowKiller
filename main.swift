@@ -104,6 +104,7 @@ final class Monitor: ObservableObject {
     private let work = DispatchQueue(label: "slowkiller.work")
     private var prevCPUTime: [Int32: Double] = [:]
     private var prevStamp = Date()
+    private var smoothCPU: [String: Double] = [:]
 
     func refreshFast() {
         cpu = sampleCPU()
@@ -131,7 +132,13 @@ final class Monitor: ObservableObject {
             }
             prevCPUTime = times
             prevStamp = now
-            let list = map.values.filter { !protectedNames.contains($0.name) }
+            var list = map.values.filter { !protectedNames.contains($0.name) }
+            for i in list.indices {
+                let old = smoothCPU[list[i].name] ?? list[i].cpu
+                let v = old * 0.6 + list[i].cpu * 0.4
+                smoothCPU[list[i].name] = v
+                list[i].cpu = v
+            }
             DispatchQueue.main.async { self.groups = Array(list) }
         }
     }
@@ -203,18 +210,23 @@ struct Bar: View {
 
 struct Tile: View {
     var title: String
-    var value: String
+    var percent: String
+    var detail: String
     var fraction: Double
     var color: Color
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-            Bar(fraction: fraction, color: color, height: 4).padding(.top, 1)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                Spacer(minLength: 2)
+                Text(percent)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+            Bar(fraction: fraction, color: color, height: 4)
+            Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
+        .padding(.horizontal, 8).padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
     }
@@ -293,40 +305,53 @@ struct PanelView: View {
     @ObservedObject var monitor: Monitor
     @State private var sort: SortMode = .memory
 
+    static let rowCount = 6
+    static let rowHeight: CGFloat = 26
+    let cores = ProcessInfo.processInfo.activeProcessorCount
+    let ramGB = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
+
     var swapFrac: Double { monitor.mem.swapTotalGB > 0 ? monitor.mem.swapUsedGB / monitor.mem.swapTotalGB : 0 }
 
     var shown: [AppGroup] {
-        let sorted = monitor.groups.sorted { sort == .memory ? $0.rssMB > $1.rssMB : $0.cpu > $1.cpu }
-        return Array(sorted.prefix(6))
+        let sorted = monitor.groups.sorted {
+            let (a, b) = sort == .memory ? ($0.rssMB, $1.rssMB) : ($0.cpu, $1.cpu)
+            return a != b ? a > b : $0.name < $1.name
+        }
+        return Array(sorted.prefix(Self.rowCount))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Tile(title: "CPU", value: "\(monitor.cpu)%",
+                Tile(title: "CPU", percent: "\(monitor.cpu)%", detail: "\(cores) cores",
                      fraction: Double(monitor.cpu) / 100,
                      color: level(Double(monitor.cpu) / 100, warn: 0.5, bad: 0.8))
-                Tile(title: "MEMORY", value: "\(monitor.mem.memPct)%",
+                Tile(title: "MEMORY", percent: "\(monitor.mem.memPct)%", detail: "\(ramGB) GB RAM",
                      fraction: Double(monitor.mem.memPct) / 100,
                      color: level(Double(monitor.mem.memPct) / 100, warn: 0.75, bad: 0.9))
-                Tile(title: "SWAP", value: String(format: "%.1f GB", monitor.mem.swapUsedGB),
+                Tile(title: "SWAP", percent: "\(Int(swapFrac * 100))%",
+                     detail: String(format: "%.1f of %.1f GB", monitor.mem.swapUsedGB, monitor.mem.swapTotalGB),
                      fraction: swapFrac, color: level(swapFrac, warn: 0.4, bad: 0.75))
             }
 
-            if monitor.booted > 0 || monitor.indexing {
-                VStack(alignment: .leading, spacing: 4) {
-                    if monitor.booted > 0 {
-                        FixButton(title: "Shut down Simulators (\(monitor.booted))", icon: "iphone.slash") {
-                            monitor.stopSimulators()
-                        }
-                    }
-                    if monitor.indexing {
-                        FixButton(title: "Stop media indexers", icon: "photo.on.rectangle.angled") {
-                            monitor.stopIndexers()
-                        }
+            // Fixed-height slot so the panel never resizes when a fix appears or disappears.
+            VStack(spacing: 4) {
+                if monitor.booted > 0 {
+                    FixButton(title: "Shut down Simulators (\(monitor.booted))", icon: "iphone.slash") {
+                        monitor.stopSimulators()
                     }
                 }
+                if monitor.indexing {
+                    FixButton(title: "Stop media indexers", icon: "photo.on.rectangle.angled") {
+                        monitor.stopIndexers()
+                    }
+                }
+                if monitor.booted == 0 && !monitor.indexing {
+                    Text("No quick fixes needed").font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+                }
             }
+            .frame(height: 56, alignment: .top)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
@@ -337,36 +362,34 @@ struct PanelView: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 110)
                 }
-                if shown.isEmpty {
-                    Text("Loading…").font(.callout).foregroundStyle(.secondary).padding(8)
-                } else {
-                    let maxV = shown.map { sort == .memory ? $0.rssMB : $0.cpu }.max() ?? 1
-                    VStack(spacing: 0) {
-                        ForEach(shown) { g in
-                            AppRow(group: g, maxValue: maxV, sort: sort) { force in
-                                monitor.quit(g, force: force)
-                            }
+                let list = shown
+                let maxV = list.map { sort == .memory ? $0.rssMB : $0.cpu }.max() ?? 1
+                VStack(spacing: 0) {
+                    ForEach(list) { g in
+                        AppRow(group: g, maxValue: maxV, sort: sort) { force in
+                            monitor.quit(g, force: force)
                         }
+                        .frame(height: Self.rowHeight)
                     }
+                    Spacer(minLength: 0)
                 }
+                .frame(height: Self.rowHeight * CGFloat(Self.rowCount), alignment: .top)
             }
 
             HStack {
-                Button("Activity Monitor") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
-                }
-                .buttonStyle(.link)
-                Spacer()
                 if let t = monitor.toast {
-                    Label(t, systemImage: "checkmark.circle.fill")
-                        .font(.caption).foregroundStyle(.green)
-                        .transition(.opacity)
+                    Label(t, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 } else {
-                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.link).foregroundStyle(.secondary)
+                    Button("Activity Monitor") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+                    }
+                    .buttonStyle(.link)
                 }
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.link).foregroundStyle(.secondary)
             }
             .font(.callout)
-            .animation(.easeInOut(duration: 0.2), value: monitor.toast)
+            .frame(height: 18)
         }
         .padding(10)
         .frame(width: 300)
