@@ -313,7 +313,13 @@ struct AppRow: View {
             .help("Quit \(group.name)  (⌥-click to force quit)")
         }
         .padding(.horizontal, 6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.07 : 0)))
+        .background(
+            // Highlight bleeds past the row's frame so it looks roomy without adding layout height.
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.primary.opacity(hover ? 0.09 : 0))
+                .padding(.vertical, -4)
+        )
+        .zIndex(hover ? 1 : 0)
         .animation(.easeOut(duration: 0.15), value: hover)
         .onHover { hover = $0 }
     }
