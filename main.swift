@@ -48,6 +48,26 @@ func readStats() -> Stats {
                  load: loads[0])
 }
 
+var lastTicks: [UInt32]? = nil
+
+/// Total CPU use (0-100) since the previous call, from kernel tick counters.
+func sampleCPU() -> Int {
+    var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+    var info = host_cpu_load_info_data_t()
+    let r = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+        }
+    }
+    guard r == KERN_SUCCESS else { return 0 }
+    let t = [info.cpu_ticks.0, info.cpu_ticks.1, info.cpu_ticks.2, info.cpu_ticks.3] // user, system, idle, nice
+    defer { lastTicks = t }
+    guard let p = lastTicks else { return 0 }
+    let d = zip(t, p).map { Double($0 &- $1) }
+    let total = d.reduce(0, +)
+    return total > 0 ? Int((total - d[2]) / total * 100) : 0
+}
+
 struct Group {
     var name: String
     var pids: [Int32] = []
@@ -108,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var timer: Timer?
+    var cpuNow = 0
 
     func applicationDidFinishLaunching(_ n: Notification) {
         menu.delegate = self
@@ -118,8 +139,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refreshTitle() {
         let s = readStats()
-        let hot = s.swapTotalGB > 0 && s.swapUsedGB / s.swapTotalGB > 0.75 || s.memPct > 90
-        let text = String(format: "%d%% · %.1fG", s.memPct, s.swapUsedGB)
+        cpuNow = sampleCPU()
+        let hot = s.swapTotalGB > 0 && s.swapUsedGB / s.swapTotalGB > 0.75 || s.memPct > 90 || cpuNow > 80
+        let text = String(format: "%d%% · %d%% · %.1fG", cpuNow, s.memPct, s.swapUsedGB)
         item.button?.attributedTitle = NSAttributedString(string: text, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: hot ? NSColor.systemRed : NSColor.labelColor,
@@ -130,11 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let s = readStats()
 
-        let cpu = sh("/bin/ps", ["-A", "-o", "pcpu="]).split(separator: "\n")
-            .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }.reduce(0, +)
-            / Double(ProcessInfo.processInfo.activeProcessorCount)
         let header = NSMenuItem(title: String(format: "Memory %d%%  ·  Swap %.1f/%.1f GB  ·  CPU %d%%",
-                                              s.memPct, s.swapUsedGB, s.swapTotalGB, min(100, Int(cpu))),
+                                              s.memPct, s.swapUsedGB, s.swapTotalGB, cpuNow),
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
