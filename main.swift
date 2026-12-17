@@ -130,8 +130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let s = readStats()
 
-        let header = NSMenuItem(title: String(format: "Memory %d%%  ·  Swap %.1f/%.1f GB  ·  Load %.1f",
-                                              s.memPct, s.swapUsedGB, s.swapTotalGB, s.load),
+        let cpu = sh("/bin/ps", ["-A", "-o", "pcpu="]).split(separator: "\n")
+            .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }.reduce(0, +)
+            / Double(ProcessInfo.processInfo.activeProcessorCount)
+        let header = NSMenuItem(title: String(format: "Memory %d%%  ·  Swap %.1f/%.1f GB  ·  CPU %d%%",
+                                              s.memPct, s.swapUsedGB, s.swapTotalGB, min(100, Int(cpu))),
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
