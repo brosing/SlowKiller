@@ -297,9 +297,11 @@ struct AppRow: View {
             Button { onQuit(NSEvent.modifierFlags.contains(.option)) } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))
-                    .foregroundStyle(hover ? Color.red : Color.secondary.opacity(0.5))
+                    .foregroundStyle(Color.red.opacity(0.85))
             }
             .buttonStyle(.plain)
+            .opacity(hover ? 1 : 0)
+            .allowsHitTesting(hover)
             .help("Quit \(group.name)  (⌥-click to force quit)")
         }
         .padding(.horizontal, 6)
@@ -313,7 +315,8 @@ struct PanelView: View {
     @State private var sort: SortMode = .memory
 
     static let rowCount = 6
-    static let rowHeight: CGFloat = 26
+    static let rowHeight: CGFloat = 28
+    static let rowGap: CGFloat = 4
     let cores = ProcessInfo.processInfo.activeProcessorCount
     let ramGB = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
 
@@ -368,7 +371,7 @@ struct PanelView: View {
                 }
                 let list = shown
                 let maxV = list.map { sort == .memory ? $0.rssMB : $0.cpu }.max() ?? 1
-                VStack(spacing: 0) {
+                VStack(spacing: Self.rowGap) {
                     ForEach(list) { g in
                         AppRow(group: g, maxValue: maxV, sort: sort) { force in
                             monitor.quit(g, force: force)
@@ -377,7 +380,7 @@ struct PanelView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .frame(height: Self.rowHeight * CGFloat(Self.rowCount), alignment: .top)
+                .frame(height: Self.rowHeight * CGFloat(Self.rowCount) + Self.rowGap * CGFloat(Self.rowCount - 1), alignment: .top)
             }
 
             HStack {
