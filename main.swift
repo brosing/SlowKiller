@@ -17,7 +17,7 @@ func sh(_ path: String, _ args: [String]) -> String {
     return String(data: data, encoding: .utf8) ?? ""
 }
 
-struct MemStats { var memPct: Int; var swapUsedGB: Double; var swapTotalGB: Double }
+struct MemStats: Equatable { var memPct: Int; var swapUsedGB: Double; var swapTotalGB: Double }
 
 func readMem() -> MemStats {
     var size = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
@@ -107,8 +107,9 @@ final class Monitor: ObservableObject {
     private var smoothCPU: [String: Double] = [:]
 
     func refreshFast() {
-        cpu = sampleCPU()
-        mem = readMem()
+        let c = sampleCPU(), m = readMem()
+        if c != cpu { cpu = c }
+        if m != mem { mem = m }
     }
 
     func refreshProcs() {
@@ -204,7 +205,6 @@ struct Bar: View {
             }
         }
         .frame(height: height)
-        .animation(.easeOut(duration: 0.3), value: fraction)
     }
 }
 
@@ -256,6 +256,26 @@ struct FixButton: View {
 
 enum SortMode: String, CaseIterable { case memory = "Memory", cpu = "CPU" }
 
+struct Tabs: View {
+    @Binding var selection: SortMode
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(SortMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue)
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 52, height: 20)
+                    .background(RoundedRectangle(cornerRadius: 5)
+                        .fill(selection == mode ? Color.primary.opacity(0.15) : Color.clear))
+                    .foregroundStyle(selection == mode ? Color.primary : Color.secondary)
+                    .contentShape(Rectangle())
+                    .onTapGesture { selection = mode }
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+    }
+}
+
 struct AppRow: View {
     var group: AppGroup
     var maxValue: Double
@@ -263,23 +283,10 @@ struct AppRow: View {
     var onQuit: (Bool) -> Void
     @State private var hover = false
 
-    var icon: NSImage? {
-        for pid in group.pids {
-            if let i = NSRunningApplication(processIdentifier: pid)?.icon { return i }
-        }
-        return nil
-    }
-
     var body: some View {
         let value = sort == .memory ? group.rssMB : group.cpu
         let frac = maxValue > 0 ? value / maxValue : 0
         HStack(spacing: 8) {
-            Group {
-                if let icon { Image(nsImage: icon).resizable() }
-                else { Image(systemName: "gearshape.fill").resizable().padding(3).foregroundStyle(.secondary) }
-            }
-            .frame(width: 18, height: 18)
-
             Text(group.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
             Spacer(minLength: 4)
             Bar(fraction: frac, color: sort == .memory ? .blue : .orange, height: 4).frame(width: 46)
@@ -295,7 +302,7 @@ struct AppRow: View {
             .buttonStyle(.plain)
             .help("Quit \(group.name)  (⌥-click to force quit)")
         }
-        .padding(.horizontal, 6).padding(.vertical, 3)
+        .padding(.horizontal, 6)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.07 : 0)))
         .onHover { hover = $0 }
     }
@@ -357,10 +364,7 @@ struct PanelView: View {
                 HStack {
                     Text("APPS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
-                    Picker("", selection: $sort) {
-                        ForEach(SortMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 110)
+                    Tabs(selection: $sort)
                 }
                 let list = shown
                 let maxV = list.map { sort == .memory ? $0.rssMB : $0.cpu }.max() ?? 1
