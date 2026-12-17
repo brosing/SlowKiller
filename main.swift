@@ -1,6 +1,7 @@
 import Cocoa
+import SwiftUI
 
-// MARK: - Helpers
+// MARK: - System helpers
 
 @discardableResult
 func sh(_ path: String, _ args: [String]) -> String {
@@ -16,14 +17,9 @@ func sh(_ path: String, _ args: [String]) -> String {
     return String(data: data, encoding: .utf8) ?? ""
 }
 
-struct Stats {
-    var memPct: Int
-    var swapUsedGB: Double
-    var swapTotalGB: Double
-    var load: Double
-}
+struct MemStats { var memPct: Int; var swapUsedGB: Double; var swapTotalGB: Double }
 
-func readStats() -> Stats {
+func readMem() -> MemStats {
     var size = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
     var info = vm_statistics64_data_t()
     _ = withUnsafeMutablePointer(to: &info) {
@@ -31,21 +27,16 @@ func readStats() -> Stats {
             host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &size)
         }
     }
-    let page = Double(getpagesize())
-    let used = Double(info.active_count + info.wire_count + info.compressor_page_count) * page
+    let used = Double(info.active_count + info.wire_count + info.compressor_page_count) * Double(getpagesize())
     let total = Double(ProcessInfo.processInfo.physicalMemory)
 
     var xsw = xsw_usage()
     var len = MemoryLayout<xsw_usage>.size
     sysctlbyname("vm.swapusage", &xsw, &len, nil, 0)
 
-    var loads = [Double](repeating: 0, count: 3)
-    getloadavg(&loads, 3)
-
-    return Stats(memPct: Int(used / total * 100),
-                 swapUsedGB: Double(xsw.xsu_used) / 1_073_741_824,
-                 swapTotalGB: Double(xsw.xsu_total) / 1_073_741_824,
-                 load: loads[0])
+    return MemStats(memPct: Int(used / total * 100),
+                    swapUsedGB: Double(xsw.xsu_used) / 1_073_741_824,
+                    swapTotalGB: Double(xsw.xsu_total) / 1_073_741_824)
 }
 
 var lastTicks: [UInt32]? = nil
@@ -68,15 +59,18 @@ func sampleCPU() -> Int {
     return total > 0 ? Int((total - d[2]) / total * 100) : 0
 }
 
-struct Group {
+// MARK: - Process groups
+
+struct AppGroup: Identifiable {
     var name: String
     var pids: [Int32] = []
     var rssMB: Double = 0
-    var cpu: Double = 0
+    var cpu: Double = 0          // % of one core, like Activity Monitor
+    var id: String { name }
 }
 
 // Never offered for killing.
-let protected: Set<String> = [
+let protectedNames: Set<String> = [
     "WindowServer", "kernel_task", "launchd", "Finder", "loginwindow", "Dock",
     "SystemUIServer", "ControlCenter", "SlowKiller", "coreaudiod", "mds", "mds_stores",
     "bluetoothd", "sysmond", "Rex", "claude", "ps", "zsh", "bash", "login", "sh",
@@ -91,147 +85,359 @@ func groupKey(for comm: String) -> String {
     return (comm as NSString).lastPathComponent
 }
 
-func readGroups() -> [Group] {
-    let out = sh("/bin/ps", ["-U", String(getuid()), "-o", "pid=,rss=,pcpu=,comm="])
-    var map: [String: Group] = [:]
-    for line in out.split(separator: "\n") {
-        let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-        guard f.count == 4, let pid = Int32(f[0]), let rss = Double(f[1]), let cpu = Double(f[2]) else { continue }
-        let key = groupKey(for: String(f[3]))
-        var g = map[key] ?? Group(name: key)
-        g.pids.append(pid)
-        g.rssMB += rss / 1024
-        g.cpu += cpu
-        map[key] = g
+func parseCPUTime(_ s: Substring) -> Double {
+    var total = 0.0
+    for part in s.split(separator: ":") { total = total * 60 + (Double(part) ?? 0) }
+    return total
+}
+
+// MARK: - Monitor (model)
+
+final class Monitor: ObservableObject {
+    @Published var cpu = 0
+    @Published var mem = MemStats(memPct: 0, swapUsedGB: 0, swapTotalGB: 0)
+    @Published var groups: [AppGroup] = []
+    @Published var booted = 0
+    @Published var indexing = false
+    @Published var toast: String?
+
+    private let work = DispatchQueue(label: "slowkiller.work")
+    private var prevCPUTime: [Int32: Double] = [:]
+    private var prevStamp = Date()
+
+    func refreshFast() {
+        cpu = sampleCPU()
+        mem = readMem()
     }
-    return map.values.filter { !protected.contains($0.name) }
+
+    func refreshProcs() {
+        work.async { [self] in
+            let now = Date()
+            let dt = max(now.timeIntervalSince(prevStamp), 0.5)
+            let out = sh("/bin/ps", ["-U", String(getuid()), "-o", "pid=,rss=,time=,comm="])
+            var map: [String: AppGroup] = [:]
+            var times: [Int32: Double] = [:]
+            for line in out.split(separator: "\n") {
+                let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+                guard f.count == 4, let pid = Int32(f[0]), let rss = Double(f[1]) else { continue }
+                let t = parseCPUTime(f[2])
+                times[pid] = t
+                let key = groupKey(for: String(f[3]))
+                var g = map[key] ?? AppGroup(name: key)
+                g.pids.append(pid)
+                g.rssMB += rss / 1024
+                if let p = prevCPUTime[pid] { g.cpu += max(0, t - p) / dt * 100 }
+                map[key] = g
+            }
+            prevCPUTime = times
+            prevStamp = now
+            let list = map.values.filter { !protectedNames.contains($0.name) }
+            DispatchQueue.main.async { self.groups = Array(list) }
+        }
+    }
+
+    func refreshExtras() {
+        work.async { [self] in
+            let b = sh("/usr/bin/xcrun", ["simctl", "list", "devices", "booted"])
+                .split(separator: "\n").filter { $0.contains("(Booted)") }.count
+            let idx = !sh("/usr/bin/pgrep", ["-x", "mediaanalysisd"]).isEmpty
+                || !sh("/usr/bin/pgrep", ["-x", "photoanalysisd"]).isEmpty
+            DispatchQueue.main.async { self.booted = b; self.indexing = idx }
+        }
+    }
+
+    func say(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.toast == text { self?.toast = nil }
+        }
+    }
+
+    func quit(_ g: AppGroup, force: Bool) {
+        for pid in g.pids { kill(pid, force ? SIGKILL : SIGTERM) }
+        say("Quit \(g.name)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refreshProcs() }
+    }
+
+    func stopSimulators() {
+        work.async { [self] in
+            sh("/usr/bin/xcrun", ["simctl", "shutdown", "all"])
+            DispatchQueue.main.async { self.say("Simulators shut down"); self.refreshExtras(); self.refreshProcs() }
+        }
+    }
+
+    func stopIndexers() {
+        work.async { [self] in
+            sh("/usr/bin/killall", ["mediaanalysisd", "photoanalysisd"])
+            DispatchQueue.main.async { self.say("Indexers stopped"); self.refreshExtras() }
+        }
+    }
+}
+
+// MARK: - Views
+
+func level(_ fraction: Double, warn: Double, bad: Double) -> Color {
+    fraction >= bad ? .red : fraction >= warn ? .orange : .green
 }
 
 func fmtMem(_ mb: Double) -> String {
     mb >= 1024 ? String(format: "%.1f GB", mb / 1024) : String(format: "%.0f MB", mb)
 }
 
-final class ActionItem: NSMenuItem {
-    var handler: (() -> Void)?
-    init(_ title: String, _ h: @escaping () -> Void) {
-        handler = h
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
+struct Bar: View {
+    var fraction: Double
+    var color: Color
+    var height: CGFloat = 5
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.1))
+                Capsule().fill(color)
+                    .frame(width: max(height, geo.size.width * CGFloat(min(max(fraction, 0), 1))))
+            }
+        }
+        .frame(height: height)
+        .animation(.easeOut(duration: 0.3), value: fraction)
     }
-    required init(coder: NSCoder) { fatalError() }
-    @objc func run() { handler?() }
+}
+
+struct Tile: View {
+    var title: String
+    var value: String
+    var detail: String
+    var fraction: Double
+    var color: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            Text(detail).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+            Bar(fraction: fraction, color: color).padding(.top, 2)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+    }
+}
+
+struct FixButton: View {
+    var title: String
+    var icon: String
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon).frame(width: 18)
+                Text(title)
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(hover ? 0.22 : 0.12)))
+            .foregroundStyle(Color.accentColor)
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+enum SortMode: String, CaseIterable { case memory = "Memory", cpu = "CPU" }
+
+struct AppRow: View {
+    var group: AppGroup
+    var maxValue: Double
+    var sort: SortMode
+    var onQuit: (Bool) -> Void
+    @State private var hover = false
+
+    var icon: NSImage? {
+        for pid in group.pids {
+            if let i = NSRunningApplication(processIdentifier: pid)?.icon { return i }
+        }
+        return nil
+    }
+
+    var body: some View {
+        let value = sort == .memory ? group.rssMB : group.cpu
+        let frac = maxValue > 0 ? value / maxValue : 0
+        HStack(spacing: 10) {
+            Group {
+                if let icon { Image(nsImage: icon).resizable() }
+                else { Image(systemName: "gearshape.fill").resizable().padding(4).foregroundStyle(.secondary) }
+            }
+            .frame(width: 26, height: 26)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(group.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Spacer()
+                    Text(sort == .memory ? fmtMem(group.rssMB) : "\(Int(group.cpu))%")
+                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                }
+                HStack {
+                    Bar(fraction: frac, color: sort == .memory ? .blue : .orange, height: 4)
+                    Text(sort == .memory ? "\(Int(group.cpu))% CPU" : fmtMem(group.rssMB))
+                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        .frame(width: 64, alignment: .trailing)
+                }
+            }
+
+            Button { onQuit(NSEvent.modifierFlags.contains(.option)) } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(hover ? Color.red : Color.secondary.opacity(0.5))
+            }
+            .buttonStyle(.plain)
+            .help("Quit \(group.name)  (⌥-click to force quit)")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hover ? 0.07 : 0)))
+        .onHover { hover = $0 }
+    }
+}
+
+struct PanelView: View {
+    @ObservedObject var monitor: Monitor
+    @State private var sort: SortMode = .memory
+
+    var swapFrac: Double { monitor.mem.swapTotalGB > 0 ? monitor.mem.swapUsedGB / monitor.mem.swapTotalGB : 0 }
+
+    var shown: [AppGroup] {
+        let sorted = monitor.groups.sorted { sort == .memory ? $0.rssMB > $1.rssMB : $0.cpu > $1.cpu }
+        return Array(sorted.prefix(8))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Tile(title: "CPU", value: "\(monitor.cpu)%", detail: "all cores",
+                     fraction: Double(monitor.cpu) / 100,
+                     color: level(Double(monitor.cpu) / 100, warn: 0.5, bad: 0.8))
+                Tile(title: "Memory", value: "\(monitor.mem.memPct)%", detail: "in use",
+                     fraction: Double(monitor.mem.memPct) / 100,
+                     color: level(Double(monitor.mem.memPct) / 100, warn: 0.75, bad: 0.9))
+                Tile(title: "Swap", value: String(format: "%.1f GB", monitor.mem.swapUsedGB),
+                     detail: String(format: "of %.1f GB", monitor.mem.swapTotalGB),
+                     fraction: swapFrac, color: level(swapFrac, warn: 0.4, bad: 0.75))
+            }
+
+            if monitor.booted > 0 || monitor.indexing {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("QUICK FIXES").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    if monitor.booted > 0 {
+                        FixButton(title: "Shut down iOS Simulators (\(monitor.booted) running)", icon: "iphone.slash") {
+                            monitor.stopSimulators()
+                        }
+                    }
+                    if monitor.indexing {
+                        FixButton(title: "Stop Photos/media indexers", icon: "photo.on.rectangle.angled") {
+                            monitor.stopIndexers()
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("APPS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $sort) {
+                        ForEach(SortMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                }
+                if shown.isEmpty {
+                    Text("Loading…").font(.callout).foregroundStyle(.secondary).padding(8)
+                } else {
+                    let maxV = shown.map { sort == .memory ? $0.rssMB : $0.cpu }.max() ?? 1
+                    VStack(spacing: 0) {
+                        ForEach(shown) { g in
+                            AppRow(group: g, maxValue: maxV, sort: sort) { force in
+                                monitor.quit(g, force: force)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+            HStack {
+                Button("Activity Monitor") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+                }
+                .buttonStyle(.link)
+                Spacer()
+                if let t = monitor.toast {
+                    Label(t, systemImage: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(.green)
+                        .transition(.opacity)
+                } else {
+                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.link).foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+            .animation(.easeInOut(duration: 0.2), value: monitor.toast)
+        }
+        .padding(14)
+        .frame(width: 360)
+    }
 }
 
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    let menu = NSMenu()
+    let popover = NSPopover()
+    let monitor = Monitor()
     var timer: Timer?
-    var cpuNow = 0
+    var tickCount = 0
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        menu.delegate = self
-        item.menu = menu
-        refreshTitle()
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refreshTitle() }
+        let host = NSHostingController(rootView: PanelView(monitor: monitor))
+        host.sizingOptions = .preferredContentSize
+        popover.contentViewController = host
+        popover.behavior = .transient
+        popover.animates = true
+
+        item.button?.target = self
+        item.button?.action = #selector(toggle)
+
+        monitor.refreshFast()
+        monitor.refreshProcs()
+        updateTitle()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
     }
 
-    func refreshTitle() {
-        let s = readStats()
-        cpuNow = sampleCPU()
-        let hot = s.swapTotalGB > 0 && s.swapUsedGB / s.swapTotalGB > 0.75 || s.memPct > 90 || cpuNow > 80
-        let text = String(format: "%d%% · %d%% · %.1fG", cpuNow, s.memPct, s.swapUsedGB)
+    func tick() {
+        tickCount += 1
+        monitor.refreshFast()
+        updateTitle()
+        if popover.isShown || tickCount % 2 == 0 { monitor.refreshProcs() }
+        if popover.isShown && tickCount % 2 == 0 { monitor.refreshExtras() }
+    }
+
+    func updateTitle() {
+        let m = monitor.mem
+        let hot = monitor.cpu > 80 || m.memPct > 90
+            || (m.swapTotalGB > 0 && m.swapUsedGB / m.swapTotalGB > 0.75)
+        let text = String(format: "%d%% · %d%% · %.1fG", monitor.cpu, m.memPct, m.swapUsedGB)
         item.button?.attributedTitle = NSAttributedString(string: text, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: hot ? NSColor.systemRed : NSColor.labelColor,
         ])
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let s = readStats()
-
-        let header = NSMenuItem(title: String(format: "CPU %d%%  ·  Memory %d%%  ·  Swap %.1f/%.1f GB",
-                                              cpuNow, s.memPct, s.swapUsedGB, s.swapTotalGB),
-                                action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        menu.addItem(.separator())
-
-        menu.addItem(sectionTitle("Quick fixes"))
-        let booted = sh("/usr/bin/xcrun", ["simctl", "list", "devices", "booted"])
-            .split(separator: "\n").filter { $0.contains("(Booted)") }.count
-        var fixes = 0
-        if booted > 0 {
-            menu.addItem(ActionItem("Shut down iOS Simulators (\(booted) running)") { [weak self] in
-                sh("/usr/bin/xcrun", ["simctl", "shutdown", "all"])
-                self?.flash("✓ Simulators off")
-            })
-            fixes += 1
-        }
-
-        let indexing = !sh("/usr/bin/pgrep", ["-x", "mediaanalysisd"]).isEmpty
-            || !sh("/usr/bin/pgrep", ["-x", "photoanalysisd"]).isEmpty
-        if indexing {
-            menu.addItem(ActionItem("Stop Photos/media indexers (running)") { [weak self] in
-                sh("/usr/bin/killall", ["mediaanalysisd", "photoanalysisd"])
-                self?.flash("✓ Indexers stopped")
-            })
-            fixes += 1
-        }
-        if fixes == 0 {
-            let none = NSMenuItem(title: "Nothing to fix right now", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            menu.addItem(none)
-        }
-        menu.addItem(.separator())
-
-        let groups = readGroups()
-        menu.addItem(sectionTitle("Top memory — click to quit  (⌥ click = force kill)"))
-        for g in groups.sorted(by: { $0.rssMB > $1.rssMB }).prefix(10) {
-            menu.addItem(kill(g, label: "\(g.name)  —  \(fmtMem(g.rssMB)) · \(g.pids.count) proc · \(Int(g.cpu))% CPU"))
-        }
-        menu.addItem(.separator())
-
-        let hogs = groups.filter { $0.cpu >= 25 }.sorted { $0.cpu > $1.cpu }.prefix(5)
-        if !hogs.isEmpty {
-            menu.addItem(sectionTitle("Top CPU — heating things up"))
-            for g in hogs {
-                menu.addItem(kill(g, label: "\(g.name)  —  \(Int(g.cpu))% CPU · \(fmtMem(g.rssMB))"))
-            }
-            menu.addItem(.separator())
-        }
-
-        menu.addItem(ActionItem("Open Activity Monitor") {
-            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
-        })
-        menu.addItem(NSMenuItem(title: "Quit SlowKiller", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-    }
-
-    func flash(_ text: String) {
-        item.button?.attributedTitle = NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.systemGreen,
-        ])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refreshTitle() }
-    }
-
-    func sectionTitle(_ t: String) -> NSMenuItem {
-        let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
-        i.isEnabled = false
-        i.attributedTitle = NSAttributedString(string: t, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-        return i
-    }
-
-    func kill(_ g: Group, label: String) -> NSMenuItem {
-        ActionItem(label) { [weak self] in
-            let force = NSEvent.modifierFlags.contains(.option)
-            for pid in g.pids { Darwin.kill(pid, force ? SIGKILL : SIGTERM) }
-            self?.flash("✓ Quit \(g.name)")
+    @objc func toggle() {
+        guard let button = item.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            monitor.refreshProcs()
+            monitor.refreshExtras()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 }
