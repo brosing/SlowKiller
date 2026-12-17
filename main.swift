@@ -204,21 +204,19 @@ struct Bar: View {
 struct Tile: View {
     var title: String
     var value: String
-    var detail: String
     var fraction: Double
     var color: Color
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-            Text(detail).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-            Bar(fraction: fraction, color: color).padding(.top, 2)
+            Bar(fraction: fraction, color: color, height: 4).padding(.top, 1)
         }
-        .padding(10)
+        .padding(.horizontal, 8).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
     }
 }
 
@@ -234,8 +232,9 @@ struct FixButton: View {
                 Text(title)
                 Spacer()
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(hover ? 0.22 : 0.12)))
+            .font(.callout)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(hover ? 0.22 : 0.12)))
             .foregroundStyle(Color.accentColor)
         }
         .buttonStyle(.plain)
@@ -262,38 +261,30 @@ struct AppRow: View {
     var body: some View {
         let value = sort == .memory ? group.rssMB : group.cpu
         let frac = maxValue > 0 ? value / maxValue : 0
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Group {
                 if let icon { Image(nsImage: icon).resizable() }
-                else { Image(systemName: "gearshape.fill").resizable().padding(4).foregroundStyle(.secondary) }
+                else { Image(systemName: "gearshape.fill").resizable().padding(3).foregroundStyle(.secondary) }
             }
-            .frame(width: 26, height: 26)
+            .frame(width: 18, height: 18)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(group.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Spacer()
-                    Text(sort == .memory ? fmtMem(group.rssMB) : "\(Int(group.cpu))%")
-                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                }
-                HStack {
-                    Bar(fraction: frac, color: sort == .memory ? .blue : .orange, height: 4)
-                    Text(sort == .memory ? "\(Int(group.cpu))% CPU" : fmtMem(group.rssMB))
-                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                        .frame(width: 64, alignment: .trailing)
-                }
-            }
+            Text(group.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            Spacer(minLength: 4)
+            Bar(fraction: frac, color: sort == .memory ? .blue : .orange, height: 4).frame(width: 46)
+            Text(sort == .memory ? fmtMem(group.rssMB) : "\(Int(group.cpu))%")
+                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                .frame(width: 58, alignment: .trailing)
 
             Button { onQuit(NSEvent.modifierFlags.contains(.option)) } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16))
+                    .font(.system(size: 14))
                     .foregroundStyle(hover ? Color.red : Color.secondary.opacity(0.5))
             }
             .buttonStyle(.plain)
             .help("Quit \(group.name)  (⌥-click to force quit)")
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hover ? 0.07 : 0)))
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.07 : 0)))
         .onHover { hover = $0 }
     }
 }
@@ -306,47 +297,45 @@ struct PanelView: View {
 
     var shown: [AppGroup] {
         let sorted = monitor.groups.sorted { sort == .memory ? $0.rssMB > $1.rssMB : $0.cpu > $1.cpu }
-        return Array(sorted.prefix(8))
+        return Array(sorted.prefix(6))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Tile(title: "CPU", value: "\(monitor.cpu)%", detail: "all cores",
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Tile(title: "CPU", value: "\(monitor.cpu)%",
                      fraction: Double(monitor.cpu) / 100,
                      color: level(Double(monitor.cpu) / 100, warn: 0.5, bad: 0.8))
-                Tile(title: "Memory", value: "\(monitor.mem.memPct)%", detail: "in use",
+                Tile(title: "MEMORY", value: "\(monitor.mem.memPct)%",
                      fraction: Double(monitor.mem.memPct) / 100,
                      color: level(Double(monitor.mem.memPct) / 100, warn: 0.75, bad: 0.9))
-                Tile(title: "Swap", value: String(format: "%.1f GB", monitor.mem.swapUsedGB),
-                     detail: String(format: "of %.1f GB", monitor.mem.swapTotalGB),
+                Tile(title: "SWAP", value: String(format: "%.1f GB", monitor.mem.swapUsedGB),
                      fraction: swapFrac, color: level(swapFrac, warn: 0.4, bad: 0.75))
             }
 
             if monitor.booted > 0 || monitor.indexing {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("QUICK FIXES").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
                     if monitor.booted > 0 {
-                        FixButton(title: "Shut down iOS Simulators (\(monitor.booted) running)", icon: "iphone.slash") {
+                        FixButton(title: "Shut down Simulators (\(monitor.booted))", icon: "iphone.slash") {
                             monitor.stopSimulators()
                         }
                     }
                     if monitor.indexing {
-                        FixButton(title: "Stop Photos/media indexers", icon: "photo.on.rectangle.angled") {
+                        FixButton(title: "Stop media indexers", icon: "photo.on.rectangle.angled") {
                             monitor.stopIndexers()
                         }
                     }
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text("APPS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
                     Picker("", selection: $sort) {
                         ForEach(SortMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                    .pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 110)
                 }
                 if shown.isEmpty {
                     Text("Loading…").font(.callout).foregroundStyle(.secondary).padding(8)
@@ -362,7 +351,6 @@ struct PanelView: View {
                 }
             }
 
-            Divider()
             HStack {
                 Button("Activity Monitor") {
                     NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
@@ -380,8 +368,8 @@ struct PanelView: View {
             .font(.callout)
             .animation(.easeInOut(duration: 0.2), value: monitor.toast)
         }
-        .padding(14)
-        .frame(width: 360)
+        .padding(10)
+        .frame(width: 300)
     }
 }
 
