@@ -138,12 +138,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(sectionTitle("Quick fixes"))
-        menu.addItem(ActionItem("Shut down iOS Simulators") {
+        let booted = sh("/usr/bin/xcrun", ["simctl", "list", "devices", "booted"])
+            .split(separator: "\n").filter { $0.contains("(Booted)") }.count
+        let simItem = ActionItem(booted > 0 ? "Shut down iOS Simulators (\(booted) running)"
+                                            : "Shut down iOS Simulators (none running)") { [weak self] in
             sh("/usr/bin/xcrun", ["simctl", "shutdown", "all"])
-        })
-        menu.addItem(ActionItem("Stop Photos/media indexers (mediaanalysisd, photoanalysisd)") {
+            self?.flash("✓ Simulators off")
+        }
+        simItem.isEnabled = booted > 0
+        menu.addItem(simItem)
+
+        let indexing = !sh("/usr/bin/pgrep", ["-x", "mediaanalysisd"]).isEmpty
+            || !sh("/usr/bin/pgrep", ["-x", "photoanalysisd"]).isEmpty
+        let idxItem = ActionItem(indexing ? "Stop Photos/media indexers (running)"
+                                          : "Stop Photos/media indexers (not running)") { [weak self] in
             sh("/usr/bin/killall", ["mediaanalysisd", "photoanalysisd"])
-        })
+            self?.flash("✓ Indexers stopped")
+        }
+        idxItem.isEnabled = indexing
+        menu.addItem(idxItem)
         menu.addItem(.separator())
 
         let groups = readGroups()
@@ -168,6 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "Quit SlowKiller", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
+    func flash(_ text: String) {
+        item.button?.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.systemGreen,
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refreshTitle() }
+    }
+
     func sectionTitle(_ t: String) -> NSMenuItem {
         let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
         i.isEnabled = false
@@ -182,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ActionItem(label) { [weak self] in
             let force = NSEvent.modifierFlags.contains(.option)
             for pid in g.pids { Darwin.kill(pid, force ? SIGKILL : SIGTERM) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self?.refreshTitle() }
+            self?.flash("✓ Quit \(g.name)")
         }
     }
 }
