@@ -217,16 +217,18 @@ struct Tile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 2)
                 Text(percent)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             Bar(fraction: fraction, color: color, height: 4)
-            Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            Text(detail).font(.system(size: 9)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
         }
-        .padding(.horizontal, 8).padding(.vertical, 7)
+        .padding(.horizontal, 7).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
     }
@@ -399,7 +401,7 @@ struct PanelView: View {
             .frame(height: 18)
         }
         .padding(10)
-        .frame(width: 300)
+        .frame(width: 320)
     }
 }
 
