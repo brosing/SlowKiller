@@ -346,7 +346,7 @@ struct PanelView: View {
                      fraction: swapFrac, color: level(swapFrac, warn: 0.4, bad: 0.75))
             }
 
-            // Fixed-height slot so the panel never resizes when a fix appears or disappears.
+            // Collapses entirely when there is nothing to fix; only re-checked on open or after an action.
             VStack(spacing: 4) {
                 if monitor.booted > 0 {
                     FixButton(title: "Shut down Simulators (\(monitor.booted))", icon: "iphone.slash") {
@@ -358,12 +358,7 @@ struct PanelView: View {
                         monitor.stopIndexers()
                     }
                 }
-                if monitor.booted == 0 && !monitor.indexing {
-                    Text("No quick fixes needed").font(.callout).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
-                }
             }
-            .frame(height: 56, alignment: .top)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
@@ -435,7 +430,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.refreshFast()
         updateTitle()
         if popover.isShown || tickCount % 2 == 0 { monitor.refreshProcs() }
-        if popover.isShown && tickCount % 2 == 0 { monitor.refreshExtras() }
     }
 
     func updateTitle() {
