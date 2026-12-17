@@ -324,7 +324,7 @@ struct PanelView: View {
     @State private var sort: SortMode = .memory
 
     static let rowCount = 6
-    static let rowHeight: CGFloat = 32
+    static let rowHeight: CGFloat = 26
     static let rowGap: CGFloat = 0
     let cores = ProcessInfo.processInfo.activeProcessorCount
     let ramGB = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
@@ -432,6 +432,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.refreshProcs()
         updateTitle()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+        if CommandLine.arguments.contains("--show") {   // dev aid: open the panel at launch
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.toggle() }
+        }
     }
 
     func tick() {
