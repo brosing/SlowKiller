@@ -140,23 +140,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(sectionTitle("Quick fixes"))
         let booted = sh("/usr/bin/xcrun", ["simctl", "list", "devices", "booted"])
             .split(separator: "\n").filter { $0.contains("(Booted)") }.count
-        let simItem = ActionItem(booted > 0 ? "Shut down iOS Simulators (\(booted) running)"
-                                            : "Shut down iOS Simulators (none running)") { [weak self] in
-            sh("/usr/bin/xcrun", ["simctl", "shutdown", "all"])
-            self?.flash("✓ Simulators off")
+        var fixes = 0
+        if booted > 0 {
+            menu.addItem(ActionItem("Shut down iOS Simulators (\(booted) running)") { [weak self] in
+                sh("/usr/bin/xcrun", ["simctl", "shutdown", "all"])
+                self?.flash("✓ Simulators off")
+            })
+            fixes += 1
         }
-        simItem.isEnabled = booted > 0
-        menu.addItem(simItem)
 
         let indexing = !sh("/usr/bin/pgrep", ["-x", "mediaanalysisd"]).isEmpty
             || !sh("/usr/bin/pgrep", ["-x", "photoanalysisd"]).isEmpty
-        let idxItem = ActionItem(indexing ? "Stop Photos/media indexers (running)"
-                                          : "Stop Photos/media indexers (not running)") { [weak self] in
-            sh("/usr/bin/killall", ["mediaanalysisd", "photoanalysisd"])
-            self?.flash("✓ Indexers stopped")
+        if indexing {
+            menu.addItem(ActionItem("Stop Photos/media indexers (running)") { [weak self] in
+                sh("/usr/bin/killall", ["mediaanalysisd", "photoanalysisd"])
+                self?.flash("✓ Indexers stopped")
+            })
+            fixes += 1
         }
-        idxItem.isEnabled = indexing
-        menu.addItem(idxItem)
+        if fixes == 0 {
+            let none = NSMenuItem(title: "Nothing to fix right now", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
         menu.addItem(.separator())
 
         let groups = readGroups()
