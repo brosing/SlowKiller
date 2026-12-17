@@ -152,8 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let s = readStats()
 
-        let header = NSMenuItem(title: String(format: "Memory %d%%  ·  Swap %.1f/%.1f GB  ·  CPU %d%%",
-                                              s.memPct, s.swapUsedGB, s.swapTotalGB, cpuNow),
+        let header = NSMenuItem(title: String(format: "CPU %d%%  ·  Memory %d%%  ·  Swap %.1f/%.1f GB",
+                                              cpuNow, s.memPct, s.swapUsedGB, s.swapTotalGB),
                                 action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
