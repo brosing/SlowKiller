@@ -324,8 +324,8 @@ struct PanelView: View {
     @State private var sort: SortMode = .memory
 
     static let rowCount = 6
-    static let rowHeight: CGFloat = 28
-    static let rowGap: CGFloat = 4
+    static let rowHeight: CGFloat = 32
+    static let rowGap: CGFloat = 0
     let cores = ProcessInfo.processInfo.activeProcessorCount
     let ramGB = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
 
